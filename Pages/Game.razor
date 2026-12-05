@@ -1,0 +1,173 @@
+@page "/"
+@implements IDisposable
+
+<PageTitle>Blazor Magic</PageTitle>
+
+<div class="game">
+    <h1 class="title">⚜ Blazor Magic ⚜</h1>
+
+    <header class="parchment hud">
+        <div class="health-bar" title="Points de vie">
+            <span class="health-bar-icon">❤️</span>
+            <div class="health-bar-back">
+                <div class="health-bar-fill @(_engine.HealthPercent <= 25 ? "critical" : "")"
+                     style="width: @HealthBarWidth"></div>
+                <span class="health-bar-text">@_engine.Health / @_engine.MaxHealth PV</span>
+            </div>
+        </div>
+        <span class="timer" title="Temps d'exploration">⌛ @FormatTime(_engine.ElapsedSeconds)</span>
+        <span>🧭 Héros : <b>@_engine.Player</b></span>
+        <span>🚪 Porte : <b>@_engine.Maze.Exit</b></span>
+        <span>@CurrentBiome.Emoji <i>@CurrentBiome.Name</i> · sol de @_engine.PlayerTile.Info.Name.ToLower()</span>
+        <span>👣 @_engine.Steps pas</span>
+        @if (_engine.CurrentRoom is Room currentRoom)
+        {
+            <span class="current-room">⚔️ Salle @currentRoom.Id</span>
+        }
+    </header>
+
+    <p class="message">@_engine.Message</p>
+
+    @{
+        var maze = _engine.Maze;
+    }
+
+    <div class="stone-frame">
+        <div class="board-area" tabindex="0" @ref="_board"
+             @onkeydown="OnKeyDown" @onkeydown:preventDefault="true">
+            <div class="board" style="grid-template-columns: 24px repeat(@maze.Width, var(--tile));">
+                @* Y decreasing: row Y = max is displayed at the top, Y = 0 at the bottom *@
+                @for (int y = maze.Height - 1; y >= 0; y--)
+                {
+                    <div class="axis axis-y">@y</div>
+                    @for (int x = 0; x < maze.Width; x++)
+                    {
+                        var p = new Position(x, y);
+                        var sprite = SpriteFor(p);
+                        <div class="@TileClass(p)" title="@p">
+                            @if (sprite is not null)
+                            {
+                                <img class="sprite" src="@sprite" alt="" draggable="false" />
+                            }
+                        </div>
+                    }
+                }
+                <div class="axis corner">Y↑<br />X→</div>
+                @for (int x = 0; x < maze.Width; x++)
+                {
+                    <div class="axis axis-x">@x</div>
+                }
+            </div>
+
+            @if (_engine.State != GameState.Playing)
+            {
+                <div class="end-screen">
+                    <div class="parchment end-parchment">
+                        <h2>@(_engine.State == GameState.Won ? "Victoire !" : "Défaite…")</h2>
+                        <p>@_engine.Message</p>
+                        <button class="wood" @onclick="Restart">Nouvelle quête (R)</button>
+                    </div>
+                </div>
+            }
+        </div>
+    </div>
+
+    <div class="controls">
+        <div class="pad">
+            <button class="wood up" @onclick="() => Move(Direction.Up)">Z</button>
+            <button class="wood left" @onclick="() => Move(Direction.Left)">Q</button>
+            <button class="wood down" @onclick="() => Move(Direction.Down)">S</button>
+            <button class="wood right" @onclick="() => Move(Direction.Right)">D</button>
+        </div>
+        <div class="parchment options">
+            <button class="wood" @onclick="Restart">📜 Nouveau dédale</button>
+            <label><input type="checkbox" @bind="_fogOfWar" @bind:after="Restart" /> Ténèbres (brouillard)</label>
+            <small>@maze.DeadEnds.Count impasses · @maze.Rooms.Count salles de combat · porte en @maze.Exit</small>
+        </div>
+    </div>
+</div>
+
+@code {
+    private readonly GameEngine _engine = new();
+    private ElementReference _board;
+    private Timer? _timer;
+    private DateTime _lastTick;
+    private bool _fogOfWar = true;
+
+    private BiomeInfo CurrentBiome => Catalog.Biomes[_engine.PlayerTile.Biome];
+
+    private string HealthBarWidth =>
+        _engine.HealthPercent.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "%";
+
+    protected override void OnInitialized()
+    {
+        StartGame();
+        _lastTick = DateTime.UtcNow;
+        _timer = new Timer(_ => _ = InvokeAsync(Tick), null, 100, 100);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender) await _board.FocusAsync();
+    }
+
+    private void StartGame() => _engine.NewGame(new GameSettings { FogOfWar = _fogOfWar });
+
+    private async Task Restart()
+    {
+        StartGame();
+        await _board.FocusAsync();
+    }
+
+    private void Tick()
+    {
+        var now = DateTime.UtcNow;
+        // Capped: if the tab goes to the background, the game does not "jump".
+        var dt = Math.Min((now - _lastTick).TotalSeconds, 0.25);
+        _lastTick = now;
+        if (_engine.State != GameState.Playing) return;
+        _engine.Tick(dt);
+        StateHasChanged();
+    }
+
+    private async Task OnKeyDown(KeyboardEventArgs e)
+    {
+        switch (e.Key.ToLowerInvariant())
+        {
+            case "z": case "w": case "arrowup":    Move(Direction.Up); break;
+            case "s": case "arrowdown":            Move(Direction.Down); break;
+            case "q": case "a": case "arrowleft":  Move(Direction.Left); break;
+            case "d": case "arrowright":           Move(Direction.Right); break;
+            case "r": await Restart(); break;
+        }
+    }
+
+    private void Move(Direction d) => _engine.MovePlayer(d);
+
+    private string TileClass(Position p)
+    {
+        var tile = _engine.Maze[p];
+        if (_engine.Settings.FogOfWar && !tile.Explored)
+            return p == _engine.Maze.Exit ? "tile unknown exit" : "tile unknown";
+
+        var css = $"tile {tile.Info.CssClass} {(tile.IsWall ? "wall" : "floor")}";
+        if (tile.Room is not null) css += " room";
+        if (!_engine.IsVisible(p)) css += " remembered";
+        if (p == _engine.Player) css += _engine.IsInvincible ? " hero blink" : " hero";
+        return css;
+    }
+
+    private string? SpriteFor(Position p)
+    {
+        var maze = _engine.Maze;
+        if (p == _engine.Player) return "img/sprites/hero.png";
+        if (p == maze.Exit) return "img/sprites/door.png";
+        if (maze[p].Room is Room room && p == room.Center && maze[p].Explored && !room.IsCleared)
+            return "img/sprites/arena.png";
+        return null;
+    }
+
+    private static string FormatTime(double seconds) => GameEngine.FormatTime(seconds);
+
+    public void Dispose() => _timer?.Dispose();
+}

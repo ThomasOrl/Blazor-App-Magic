@@ -6,3 +6,9 @@ obj/
 .vs/
 *.user
 *.suo
+
+# Notes personnelles
+BLAZOR-EXPLIQUE.md
+
+# macOS
+.DS_Store
